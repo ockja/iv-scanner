@@ -331,11 +331,12 @@ def fetch_chain_snapshot(symbol, scan_date, retries=3):
             if dte >= 90:
                 iv_xlong.append(iv)
 
-        # 페이지네이션 (next_url에는 apiKey 등 이미 포함)
+        # 페이지네이션 — next_url에는 cursor만 포함되고 apiKey는 없으므로 직접 추가
         next_url = data.get("next_url")
         if next_url:
-            url    = next_url
-            params = None          # next_url에 파라미터 이미 인코딩됨
+            sep    = "&" if "?" in next_url else "?"
+            url    = f"{next_url}{sep}apiKey={MASSIVE_API_KEY}"
+            params = None
         else:
             break
 
