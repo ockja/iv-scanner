@@ -9,9 +9,17 @@ on:
   workflow_dispatch:
     inputs:
       scan_date:
-        description: '스캔 날짜 (YYYY-MM-DD). 비워두면 자동으로 당일 거래일 사용'
+        description: '기준 날짜 (YYYY-MM-DD). 비워두면 당일 거래일 사용'
         required: false
         default: ''
+      scan_mode:
+        description: '실행 모드: single=단일 날짜, week=해당 주 월~금 전체'
+        required: false
+        default: 'single'
+        type: choice
+        options:
+          - single
+          - week
 
 permissions:
   contents: write
@@ -41,24 +49,39 @@ jobs:
           TELEGRAM_TOKEN:   ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SCAN_DATE:        ${{ github.event.inputs.scan_date }}
+          SCAN_MODE:        ${{ github.event.inputs.scan_mode }}
         run: |
-          MAX_RETRIES=6
-          INTERVAL=600
-          for i in $(seq 1 $MAX_RETRIES); do
-            echo "=== 시도 $i / $MAX_RETRIES ==="
-            python iv_scanner/iv_scanner.py
-            EXIT_CODE=$?
-            if [ $EXIT_CODE -eq 0 ]; then
-              echo "✅ 스캔 성공"
-              exit 0
-            fi
-            if [ $i -lt $MAX_RETRIES ]; then
-              echo "⏳ 오류. ${INTERVAL}초 후 재시도..."
-              sleep $INTERVAL
-            fi
-          done
-          echo "❌ 최대 재시도 횟수 초과"
-          exit 1
+          if [ "${SCAN_MODE}" == "week" ]; then
+            # 주간 모드: 기준 날짜가 속한 주의 월~금 순차 실행 (재시도 없음)
+            REF="${SCAN_DATE:-$(date +%Y-%m-%d)}"
+            DOW=$(date -d "$REF" +%u)   # 1=월 ~ 7=일
+            MONDAY=$(date -d "$REF - $((DOW-1)) days" +%Y-%m-%d)
+            echo "📅 주간 스캔: $MONDAY 주차 (월~금)"
+            for i in 0 1 2 3 4; do
+              DAY=$(date -d "$MONDAY + $i days" +%Y-%m-%d)
+              echo "--- $DAY ---"
+              SCAN_DATE=$DAY python iv_scanner/iv_scanner.py || echo "⚠️ $DAY 실패 (휴장일이거나 데이터 없음), 계속 진행"
+            done
+          else
+            # 단일 날짜 모드: 재시도 포함 (자동 스케줄 및 당일 수동 실행용)
+            MAX_RETRIES=6
+            INTERVAL=600
+            for i in $(seq 1 $MAX_RETRIES); do
+              echo "=== 시도 $i / $MAX_RETRIES ==="
+              python iv_scanner/iv_scanner.py
+              EXIT_CODE=$?
+              if [ $EXIT_CODE -eq 0 ]; then
+                echo "✅ 스캔 성공"
+                exit 0
+              fi
+              if [ $i -lt $MAX_RETRIES ]; then
+                echo "⏳ 오류. ${INTERVAL}초 후 재시도..."
+                sleep $INTERVAL
+              fi
+            done
+            echo "❌ 최대 재시도 횟수 초과"
+            exit 1
+          fi
 
       - name: Commit updated files
         if: success() && github.event_name == 'schedule'
