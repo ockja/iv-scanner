@@ -383,18 +383,35 @@ def load_iv_history():
 
 
 def save_iv_history(history):
-    """iv_history.json 저장. 각 종목 최대 252일 유지."""
-    trimmed = {sym: vals[-IV_HISTORY_MAXLEN:] for sym, vals in history.items()}
+    """iv_history.json 저장. 각 종목 최대 252일 유지. _meta 키는 그대로 보존."""
+    trimmed = {}
+    for sym, vals in history.items():
+        if sym == '_meta':
+            trimmed[sym] = vals
+        else:
+            trimmed[sym] = vals[-IV_HISTORY_MAXLEN:]
     with open(IV_HISTORY_FILE, "w") as f:
         json.dump(trimmed, f, separators=(',', ':'))
 
 
-def update_iv_history(history, today_snapshots):
-    """오늘 avg_iv_long 값을 히스토리에 추가."""
+def update_iv_history(history, today_snapshots, scan_date):
+    """
+    오늘 avg_iv_long 값을 히스토리에 추가.
+    당일 재실행(cron 실패 후 재시도) 시에는 마지막 값을 덮어쓴다.
+    """
+    last_scan_date = history.get('_meta', {}).get('last_scan_date', '')
+    same_day = (last_scan_date == scan_date)
+
     for sym, snap in today_snapshots.items():
         iv = snap.get('avg_iv_long')
         if iv is not None:
-            history.setdefault(sym, []).append(iv)
+            lst = history.setdefault(sym, [])
+            if same_day and lst:
+                lst[-1] = iv        # 당일 재실행: 마지막 값 덮어쓰기
+            else:
+                lst.append(iv)      # 새 거래일: 추가
+
+    history['_meta'] = {'last_scan_date': scan_date}
     return history
 
 
@@ -815,7 +832,7 @@ def main():
         sys.exit(1)
 
     # ── IV 히스토리 업데이트 (오늘 avg_iv_long 추가)
-    iv_history = update_iv_history(iv_history, today_snapshots)
+    iv_history = update_iv_history(iv_history, today_snapshots, scan_date)
     save_iv_history(iv_history)
     print("IV 히스토리 저장 완료 (iv_history.json)")
 
