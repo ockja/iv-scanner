@@ -57,11 +57,11 @@ jobs:
           echo "❌ 최대 재시도 횟수 초과"
           exit 1
 
-      - name: Commit IV history
+      - name: Commit updated files
         if: success()
         run: |
           git config --global user.name  "IV Scanner Bot"
           git config --global user.email "iv-scanner@github-actions"
-          git add iv_scanner/iv_history.json
-          git diff --staged --quiet || git commit -m "chore: update IV history [skip ci]"
+          git add iv_scanner/iv_history.json iv_scanner/positions.json
+          git diff --staged --quiet || git commit -m "chore: update IV history & positions [skip ci]"
           git push
