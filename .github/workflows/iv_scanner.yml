@@ -61,7 +61,7 @@ jobs:
           exit 1
 
       - name: Commit updated files
-        if: success()
+        if: success() && github.event_name == 'schedule'
         run: |
           git config --global user.name  "IV Scanner Bot"
           git config --global user.email "iv-scanner@github-actions"
