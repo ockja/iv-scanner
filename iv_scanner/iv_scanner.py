@@ -282,7 +282,8 @@ def fetch_chain_snapshot(symbol, scan_date, retries=3):
     }
 
     iv_w6, iv_long, iv_xlong = [], [], []
-    theta_long = []
+    theta_long   = []
+    total_call_vol = 0
 
     url    = f"{MASSIVE_BASE}/v3/snapshot/options/{symbol}"
     params = base_params
@@ -319,6 +320,12 @@ def fetch_chain_snapshot(symbol, scan_date, retries=3):
             greeks = result.get("greeks") or {}
             theta  = greeks.get("theta")
 
+            # 오늘 콜 거래량 집계 (DTE 제한 없음)
+            contract_type = details.get("contract_type", "").lower()
+            if contract_type == "call":
+                day_vol = (result.get("day") or {}).get("volume") or 0
+                total_call_vol += int(day_vol)
+
             if not iv or iv <= 0:
                 continue
 
@@ -351,6 +358,7 @@ def fetch_chain_snapshot(symbol, scan_date, retries=3):
         'avg_iv_long':    avg_iv_long,
         'avg_iv_xlong':   sum(iv_xlong) / len(iv_xlong) if iv_xlong else None,
         'theta_iv_ratio': theta_iv_ratio,
+        'total_call_vol': total_call_vol,
     }
 
 
@@ -836,18 +844,23 @@ def main():
     save_iv_history(iv_history)
     print("IV 히스토리 저장 완료 (iv_history.json)")
 
-    # ── S3 day_aggs: 콜 거래량 히스토리 21일 로드
-    print("S3 콜 거래량 히스토리 로드 중 (21거래일)...")
-    recent_21_days = get_prev_n_trading_days_incl(scan_date, 21)
-    call_vol_by_day = load_call_volume_parallel(recent_21_days, universe_set)
+    # ── S3 day_aggs: 콜 거래량 히스토리 로드 (당일 제외 과거 20일)
+    # 당일 S3 파일은 다음날 ET 11:00 이후 제공 → 오늘은 Chain Snapshot 값으로 대체
+    print("S3 콜 거래량 히스토리 로드 중 (과거 20거래일, 당일 제외)...")
+    prev_20_days = get_prev_n_trading_days_incl(scan_date, 21)[:-1]  # 당일 제외
+    call_vol_by_day = load_call_volume_parallel(prev_20_days, universe_set)
     print(f"콜 거래량 로드 완료: {sum(1 for d in call_vol_by_day.values() if d)}일 성공")
 
-    # 종목별 21일 call_vol 리스트 구성
+    # 종목별 21일 call_vol 리스트 구성 (과거 20일 S3 + 오늘 Chain Snapshot)
     call_vol_hist_per_sym = defaultdict(list)
-    for day in recent_21_days:
+    for day in prev_20_days:
         day_data = call_vol_by_day.get(day, {})
         for sym in universe:
             call_vol_hist_per_sym[sym].append(day_data.get(sym, 0) or 0)
+    # 오늘 콜 거래량: Chain Snapshot 결과에서 추출
+    for sym in universe:
+        snap = today_snapshots.get(sym, {})
+        call_vol_hist_per_sym[sym].append(snap.get('total_call_vol', 0) or 0)
 
     # ── 전 종목 피처 합산
     print("피처 계산 중...")
