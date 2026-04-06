@@ -787,7 +787,7 @@ def main():
         sys.exit(1)
     vix_today = vix_history[-1]
     vix_z21   = calc_vix_z21(vix_history)
-    print(f"VIX: {vix_today:.2f} | vix_z21: {vix_z21:.2f if vix_z21 is not None else 'n/a'}")
+    print(f"VIX: {vix_today:.2f} | vix_z21: {f'{vix_z21:.2f}' if vix_z21 is not None else 'n/a'}")
 
     # ── 주가 로드 (병렬)
     print("주가 로드 중...")
