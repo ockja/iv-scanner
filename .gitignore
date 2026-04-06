@@ -1,0 +1,32 @@
+# 데이터 분석 파일 (스캐너와 무관)
+*.parquet
+*.pkl
+*.csv
+*.gz
+data/
+sessions/
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+
+# 분석용 Python 스크립트 (iv_scanner 폴더 외)
+/10년치데이터추출.py
+/2:20부터3월중순MA20계산.py
+/OI스탑로스.py
+/OI스탑로스40_50_60%.py
+/allweather_strategies.csv
+/checkpoints/
+/dailyscan_yml.py
+/download.sh
+/dte_combo_analysis.py
+/dte추가.py
+/eda.py
+/exit_analysis.py
+/extended_gridsearch.py
+/HANDOVER_*.md
+/SESSION_HANDOVER.md
+/SCANNER_SPEC.md
+
+# iv_history는 git으로 관리 (커밋 대상)
+# !iv_scanner/iv_history.json
