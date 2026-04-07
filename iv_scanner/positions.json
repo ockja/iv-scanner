@@ -1,1 +1,224 @@
-[]
+[
+  {
+    "symbol": "AMAT",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "AMD",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "APP",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "ASML",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "BA",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "CCL",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "CF",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "CIEN",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "COIN",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "CPB",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "CRWD",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "CVNA",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "DDOG",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "DELL",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "DOW",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "GE",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "GEV",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "GLW",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "HOOD",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "INTC",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "LITE",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "META",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "MOS",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "MRVL",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "MSTR",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "MU",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "NEM",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "PLTR",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "SHOP",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "SLB",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "SMCI",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "SNDK",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "TSLA",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "TTD",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "VRT",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "VST",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  },
+  {
+    "symbol": "WDC",
+    "strategy": "D",
+    "entry_date": "2026-04-08",
+    "exit_date": "2026-05-20"
+  }
+]
