@@ -15,7 +15,7 @@ iv_history.json을 생성한다.
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 """
 
-import os, io, gzip, csv, re, hmac, hashlib, math, json, time
+import os, io, gzip, csv, re, hmac, hashlib, math, json, time, threading
 import requests
 from datetime import datetime, timedelta, timezone
 from collections import defaultdict
@@ -39,7 +39,7 @@ DTE_MAX        = 60      # avg_iv_long 상한 DTE
 MIN_VOLUME     = 1       # 최소 거래량 (가격 신뢰성)
 MIN_PRICE      = 0.05    # 최소 옵션 종가 ($)
 STRIKE_RATIO   = (0.6, 1.8)  # 허용 K/S 범위 (딥 ITM/OTM 제외)
-HISTORY_DAYS   = 252     # 구성할 히스토리 길이
+HISTORY_DAYS   = 480     # 구성할 히스토리 길이
 
 
 # ════════════════════════════════════════════════════════════════
@@ -271,15 +271,19 @@ def fetch_price_history_all(universe):
             print(f"  Yahoo 실패 ({sym}): {e}")
             return sym, {}
 
-    print(f"  주가 히스토리 로드 중 ({len(universe)}종목)...")
+    print(f"  주가 히스토리 로드 중 ({len(universe)}종목)...", flush=True)
+    done = 0
     with ThreadPoolExecutor(max_workers=20) as pool:
         futs = {pool.submit(_fetch, sym): sym for sym in universe}
         for fut in as_completed(futs):
             sym, pd = fut.result()
             if pd:
                 result[sym] = pd
+            done += 1
+            if done % 50 == 0 or done == len(universe):
+                print(f"    주가: {done}/{len(universe)}종목", flush=True)
 
-    print(f"  주가 로드 완료: {len(result)}/{len(universe)}종목")
+    print(f"  주가 로드 완료: {len(result)}/{len(universe)}종목", flush=True)
     return result
 
 
@@ -398,20 +402,65 @@ def main():
     all_days   = get_prev_n_trading_days_incl(base_date, HISTORY_DAYS)
     print(f"대상 기간: {all_days[0]} ~ {all_days[-1]} ({len(all_days)}거래일)")
 
-    # 이미 계산된 날짜 스킵 (기존 히스토리 길이 기준으로 가늠)
-    # 간단하게: 기존 히스토리가 충분히 긴 종목은 건너뜀
-    min_hist_len = min((len(v) for v in iv_history.values()), default=0)
-    if min_hist_len >= HISTORY_DAYS:
+    # 이미 계산된 날짜 스킵 — date-keyed 포맷 기준
+    # 신규 종목(iv_history에 아예 없는 티커) 확인
+    new_tickers     = [sym for sym in universe if sym not in iv_history]
+    new_tickers_set = set(new_tickers)
+
+    existing_dates = set()
+    if iv_history:
+        for v in iv_history.values():
+            if isinstance(v, dict):
+                existing_dates.update(v.keys())
+
+    # 날짜별 처리 대상 집합 결정:
+    #   기존 날짜 + 신규 종목 있음 → 신규 종목만 계산 (기존 데이터 재활용)
+    #   신규 날짜               → 전체 유니버스 계산
+    missing_dates = [d for d in all_days if d not in existing_dates]
+
+    if not new_tickers and not missing_dates:
         print(f"이미 {HISTORY_DAYS}일치 히스토리 완성. 스킵.")
         return
 
-    # 주가 히스토리 로드 (2년치, 한 번만)
-    print("\n[1/3] 주가 히스토리 로드 (Yahoo Finance 2년치)...")
-    price_histories = fetch_price_history_all(universe)
+    if new_tickers:
+        print(f"  신규 종목 {len(new_tickers)}개 감지:")
+        print(f"    {new_tickers[:10]}{'...' if len(new_tickers) > 10 else ''}")
+        print(f"  기존 날짜 {len(existing_dates)}일: 신규 종목만 계산 (속도 최적화)")
+    if missing_dates:
+        print(f"  신규 날짜 {len(missing_dates)}일: 전체 유니버스 계산")
+
+    # 날짜 → 처리할 티커 집합 매핑
+    # existing date + new tickers → new_tickers_set
+    # missing date               → universe_set
+    date_target: dict = {}
+    for d in all_days:
+        if d in existing_dates:
+            if new_tickers_set:
+                date_target[d] = new_tickers_set   # 신규 종목만
+        else:
+            date_target[d] = universe_set           # 전체
+
+    days_to_process = list(date_target.keys())
+    if not days_to_process:
+        print("처리할 날짜 없음. 완료.")
+        return
+
+    # 주가 조회 & S3 다운로드 동시 시작
+    # → S3 다운로드는 주가 없어도 되고, IV 계산 직전에만 주가가 있으면 됨
+    _price_histories = {}
+    _price_ready     = threading.Event()
+
+    def _fetch_prices_bg():
+        _price_histories.update(fetch_price_history_all(universe))
+        _price_ready.set()
+
+    price_thread = threading.Thread(target=_fetch_prices_bg, daemon=True)
+    price_thread.start()
+    print("\n[1/3] 주가 히스토리 로드 시작 (백그라운드)...")
 
     # S3 day_aggs 병렬 로드 + IV 계산
-    print(f"\n[2/3] S3 day_aggs 로드 & IV 역산 ({len(all_days)}일)...")
-    print("      (예상 소요시간: 15~40분)")
+    print(f"[2/3] S3 day_aggs 로드 & IV 역산 ({len(days_to_process)}일) — 주가 조회와 병렬 진행...")
+    print(f"      (기존날짜 {len(existing_dates) if new_tickers else 0}일은 신규종목{len(new_tickers)}개만 처리)")
 
     daily_iv = {}    # {date_str: {symbol: avg_iv_long}}
 
@@ -419,45 +468,68 @@ def main():
         rows = load_day_aggs(date_str)
         if not rows:
             return date_str, {}
-        iv_map = compute_avg_iv_long_for_day(date_str, rows, universe_set, price_histories)
+        # 주가 준비될 때까지 대기 (최대 10분)
+        _price_ready.wait(timeout=600)
+        target_set = date_target[date_str]
+        iv_map = compute_avg_iv_long_for_day(date_str, rows, target_set, _price_histories)
         return date_str, iv_map
 
-    completed = 0
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        futs = {pool.submit(_process_day, d): d for d in all_days}
+    def _flush_to_json(batch_iv):
+        """처리된 날짜를 iv_history에 반영하고 즉시 json 저장."""
+        for date_str in sorted(batch_iv.keys()):
+            iv_map = batch_iv[date_str]
+            for sym in universe:
+                iv_val = iv_map.get(sym)
+                if iv_val is None:
+                    continue
+                if sym not in iv_history:
+                    iv_history[sym] = {}
+                if isinstance(iv_history[sym], list):
+                    iv_history[sym] = {}
+                iv_history[sym][date_str] = round(iv_val, 6)
+        with open(IV_HISTORY_FILE, "w") as f:
+            json.dump(iv_history, f, separators=(',', ':'))
+
+    SAVE_INTERVAL = 50   # 50일마다 중간 저장
+    completed  = 0
+    batch_iv   = {}
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        futs = {pool.submit(_process_day, d): d for d in days_to_process}
         for fut in as_completed(futs):
             date_str, iv_map = fut.result()
             daily_iv[date_str] = iv_map
+            batch_iv[date_str] = iv_map
             completed += 1
-            if completed % 20 == 0 or completed == len(all_days):
+
+            if completed % 10 == 0 or completed == len(days_to_process):
                 syms_ok = sum(1 for m in daily_iv.values() if m)
-                print(f"  진행: {completed}/{len(all_days)}일 완료 "
-                      f"({syms_ok}일 IV 수신)")
+                print(f"  진행: {completed}/{len(days_to_process)}일 완료 "
+                      f"({syms_ok}일 IV 수신)", flush=True)
 
-    # iv_history 구성 (시간 순 정렬)
-    print("\n[3/3] iv_history.json 구성 중...")
+            # 50일마다 중간 저장 (중단 시 복구 가능)
+            if completed % SAVE_INTERVAL == 0 or completed == len(days_to_process):
+                _flush_to_json(batch_iv)
+                batch_iv = {}
+                print(f"  💾 중간 저장 완료 ({completed}일)", flush=True)
 
-    iv_history_new = defaultdict(list)
-    for date_str in sorted(daily_iv.keys()):
-        iv_map = daily_iv[date_str]
-        for sym in universe:
-            iv_val = iv_map.get(sym)
-            if iv_val is not None:
-                iv_history_new[sym].append(iv_val)
+    # iv_history 구성 완료 — 마지막 trim
+    print("\n[3/3] iv_history.json 최종 정리 중...")
 
-    # 기존 히스토리와 병합 (이어쓰기 모드)
-    for sym, vals in iv_history_new.items():
-        existing = iv_history.get(sym, [])
-        merged   = (existing + vals)[-HISTORY_DAYS:]
-        iv_history[sym] = merged
+    # 종목별 HISTORY_DAYS 초과 시 오래된 날짜 제거
+    for sym in list(iv_history.keys()):
+        entry = iv_history[sym]
+        if isinstance(entry, dict) and len(entry) > HISTORY_DAYS:
+            keep = sorted(entry.keys())[-HISTORY_DAYS:]
+            iv_history[sym] = {d: entry[d] for d in keep}
 
-    # 저장
+    # 최종 저장
     with open(IV_HISTORY_FILE, "w") as f:
         json.dump(iv_history, f, separators=(',', ':'))
 
     # 결과 요약
-    complete_syms  = sum(1 for v in iv_history.values() if len(v) >= HISTORY_DAYS)
-    partial_syms   = sum(1 for v in iv_history.values() if 0 < len(v) < HISTORY_DAYS)
+    complete_syms  = sum(1 for v in iv_history.values() if isinstance(v, dict) and len(v) >= HISTORY_DAYS)
+    partial_syms   = sum(1 for v in iv_history.values() if isinstance(v, dict) and 0 < len(v) < HISTORY_DAYS)
     missing_syms   = len(universe) - complete_syms - partial_syms
 
     print(f"\n완료! iv_history.json 저장됨")
