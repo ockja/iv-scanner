@@ -1,0 +1,51 @@
+name: PA Scanner
+
+on:
+  schedule:
+    # 하절기 EDT (3~11월): 장 마감 4PM ET = 20:00 UTC → 21:10 UTC 트리거
+    - cron: '10 21 * * 2-6'
+    # 동절기 EST (11~3월): 장 마감 4PM ET = 21:00 UTC → 22:10 UTC 트리거
+    - cron: '10 22 * * 2-6'
+  workflow_dispatch:
+    inputs:
+      scan_date:
+        description: '스캔 날짜 (YYYY-MM-DD). 비워두면 자동으로 전 거래일 사용'
+        required: false
+        default: ''
+
+jobs:
+  pa-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install yfinance pandas requests scipy
+
+      - name: Collect OI snapshot (CBOE)
+        run: python iv_scanner/collect_oi_cloud.py
+
+      - name: Run PA Scanner
+        env:
+          TELEGRAM_TOKEN:   ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SCAN_DATE:        ${{ github.event.inputs.scan_date }}
+        run: python iv_scanner/pa_scan_cloud.py
+
+      - name: Commit new OI snapshot
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add iv_scanner/oi_snapshots/
+          git diff --staged --quiet || git commit -m "chore: add OI snapshot [skip ci]"
+          git push

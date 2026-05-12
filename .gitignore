@@ -3,6 +3,8 @@
 *.pkl
 *.csv
 *.gz
+# OI 스냅샷은 git 관리 (PA 스캐너 히스토리)
+!iv_scanner/oi_snapshots/*.csv.gz
 data/
 sessions/
 __pycache__/
