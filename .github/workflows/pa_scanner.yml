@@ -33,12 +33,12 @@ jobs:
       - name: Collect OI snapshot (CBOE)
         run: python iv_scanner/collect_oi_cloud.py
 
-      - name: Run PA Scanner
+      - name: Run PA + GEX Scanner
         env:
           TELEGRAM_TOKEN:   ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SCAN_DATE:        ${{ github.event.inputs.scan_date }}
-        run: python iv_scanner/pa_scan_cloud.py
+        run: python iv_scanner/pa_scan_gex_cloud.py
 
       - name: Commit new OI snapshot
         run: |
