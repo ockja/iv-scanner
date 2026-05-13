@@ -166,6 +166,96 @@ def gex_filter_pass(gex):
     return True, f"NetGEX+,PCR={gex['pcr']:.2f}"
 
 
+def priority_score(r):
+    """진입 우선순위 점수 (높을수록 우선)
+    산식:
+      클래스    : SUPER=6, ELITE=4, NODROP=2
+      centroid  : 5%당 1pt, 최대 4pt  (감마 저항 전 여력)
+      iv30d     : 30%당 1pt, 최대 3pt (비정상 활동 강도)
+      oi_chg    : 10%당 1pt, 최대 3pt (매집 적극성)
+      persist≤1 : +1pt                (신선한 신호)
+      ret1d<-4% : +1pt                (강한 oversold)
+      pcr<1.0   : +1pt                (풋 압력 거의 없음)
+    """
+    cls_pts     = {"SUPER": 6, "ELITE": 4, "NODROP": 2}.get(r["cls"], 0)
+    cen         = r.get("centroid_upside", np.nan)
+    cen_pts     = min(float(cen) / 5.0, 4.0) if not pd.isna(cen) else 0.0
+    iv_pts      = min((r["iv30d"] - 59.0) / 30.0, 3.0)
+    oi          = r.get("oi_chg", np.nan)
+    oi_pts      = min(float(oi) / 10.0, 3.0) if not pd.isna(oi) else 0.0
+    persist_pts = 1.0 if r["persist"] <= 1 else 0.0
+    ret         = r.get("ret1d", np.nan)
+    ret_pts     = 1.0 if not pd.isna(ret) and float(ret) < -4.0 else 0.0
+    pcr_pts     = 1.0 if r["pcr"] < 1.0 else 0.0
+    return cls_pts + cen_pts + iv_pts + oi_pts + persist_pts + ret_pts + pcr_pts
+
+
+def build_priority_block(ranked):
+    """우선순위 요약 + 자연어 해설 블록 생성"""
+    lines = [
+        "──────────────────────",
+        "📋 <b>진입 우선순위</b>",
+        "──────────────────────",
+    ]
+
+    for i, r in enumerate(ranked, 1):
+        sym  = r["sym"]
+        cls  = r["cls"]
+        size = "하프사이즈" if cls == "NODROP" else "풀사이즈"
+        stars = {"SUPER": "★★★", "ELITE": "★★", "NODROP": "★"}.get(cls, "")
+
+        ret = r.get("ret1d", np.nan)
+        oi  = r.get("oi_chg", np.nan)
+        cen = r.get("centroid_upside", np.nan)
+
+        # 어제 하락 + OI 설명
+        if not pd.isna(ret):
+            ret_v = float(ret)
+            if ret_v < -5:
+                drop_msg = f"{ret_v:+.1f}% 급락 후 콜 매집"
+            elif ret_v < -3:
+                drop_msg = f"{ret_v:+.1f}% 하락 후 콜 매집"
+            else:
+                drop_msg = f"{ret_v:+.1f}% 하락 + 콜 신호"
+        else:
+            drop_msg = "콜 매집 신호"
+
+        if not pd.isna(oi):
+            oi_v   = float(oi)
+            oi_adv = "적극" if oi_v > 10 else "소폭"
+            drop_msg += f" ({oi_adv} {oi_v:+.0f}%)"
+
+        # 상승 여력 설명
+        if not pd.isna(cen):
+            cen_v = float(cen)
+            if cen_v > 15:
+                room_msg = f"감마 여력 {cen_v:+.1f}% (충분)"
+            elif cen_v > 8:
+                room_msg = f"감마 여력 {cen_v:+.1f}%"
+            else:
+                room_msg = f"감마 여력 {cen_v:+.1f}% (제한적)"
+        else:
+            room_msg = "여력 N/A"
+
+        # 클래스별 근거 설명
+        if cls == "SUPER":
+            note = "콜OI 급증 + 가격방어 동시 충족 → 최강 신호"
+        elif cls == "ELITE":
+            note = "스마트머니 콜 집중 (거래량 수반) → 강한 신호"
+        else:
+            note = "현재가 아래 콜 집중 (지지선 형성) → 보수적 신호"
+
+        lines.append(f"<b>#{i} {sym}</b>  [{cls}] {stars}")
+        lines.append(f"  {drop_msg}")
+        lines.append(f"  {room_msg}  PCR {r['pcr']:.2f}")
+        lines.append(f"  {note}")
+        lines.append(f"  → <b>{size} 진입 고려</b>")
+        if i < len(ranked):
+            lines.append("")
+
+    return lines
+
+
 def send_telegram(text):
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
         print("  (Telegram 미설정 — 출력만)")
@@ -500,6 +590,11 @@ def main():
     print(f"  ※ iv30d: CBOE 30DTE 보간 (fallback: OI가중 IV)")
     print(f"  ※ price/ret1d: yfinance")
     print(f"{'='*64}\n")
+
+    # 우선순위 요약 + 자연어 해설 추가
+    if gex_passed:
+        ranked = sorted(gex_passed, key=priority_score, reverse=True)
+        tg_lines.extend(build_priority_block(ranked))
 
     send_telegram("\n".join(tg_lines))
 
