@@ -321,6 +321,11 @@ def main():
     all_rows, failures = run_collect(tickers, collect_date)
 
     if not all_rows:
+        reason_counts = Counter(failures.values())
+        print("\n실패 원인 요약:")
+        for reason, cnt in reason_counts.most_common():
+            samples = [t for t, r in failures.items() if r == reason]
+            print(f"  [{reason}] {cnt}개: {', '.join(samples[:10])}")
         print("수집 데이터 없음. 종료.")
         sys.exit(1)
 
