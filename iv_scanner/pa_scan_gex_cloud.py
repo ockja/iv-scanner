@@ -318,6 +318,40 @@ def fetch_prices_yfinance(symbols, scan_date_str):
 
 # ── 메인 ─────────────────────────────────────────────────────────────────────
 
+def oi_chg_history(snaps, dates):
+    """진단: 스냅샷 전체에 대해 날짜별 oi_chg 분포 (이미 로드된 snaps 재사용)
+    gap=직전 스냅샷과의 달력 간격(일), same=콜OI합이 전일과 완전히 같은 종목 비율(%),
+    n2=oi_chg가 OI_CHG_MIN 이상인 종목 수"""
+    totals = {}
+    for d in dates:
+        if d in snaps:
+            c = snaps[d][snaps[d]["type"] == "C"]
+            totals[d] = c.groupby("symbol")["open_interest"].sum()
+    ds = [d for d in dates if d in totals]
+    rows = []
+    for i in range(1, len(ds)):
+        d, pv_d = ds[i], ds[i - 1]
+        gap = (date.fromisoformat(d) - date.fromisoformat(pv_d)).days
+        cur, prev = totals[d], totals[pv_d]
+        idx = cur[cur >= MIN_TOTAL_C].index
+        p = prev.reindex(idx)
+        ok = p.notna()
+        c_ = cur[idx][ok]
+        p_ = p[ok]
+        if len(c_) == 0:
+            continue
+        chg = (c_ - p_) / p_.clip(lower=1.0) * 100
+        rows.append({
+            "date": d,
+            "gap":  gap,
+            "n":    int(len(chg)),
+            "med":  float(chg.median()),
+            "p95":  float(chg.quantile(0.95)),
+            "same": float((c_ == p_).mean() * 100),
+            "n2":   int((chg >= OI_CHG_MIN).sum()),
+        })
+    return rows
+
 def main():
     # ── 1. 스캔 날짜 결정
     all_dates = sorted([
@@ -525,6 +559,19 @@ def main():
     print("\n    ── 조건별 깔때기 (진단) ──")
     for _ln in funnel_lines:
         print("   " + _ln)
+    hist_rows = oi_chg_history(snaps, dates_upto)
+    print("\n    ── 날짜별 oi_chg 분포 (진단) ──")
+    print("      date        gap     n    med%   p95%  same%   n2")
+    for h in hist_rows:
+        flag = "  ◀공백" if h["gap"] > 4 else ""
+        print(f"      {h['date']}  {h['gap']:>3}  {h['n']:>4}  {h['med']:>6.2f} "
+              f"{h['p95']:>6.2f}  {h['same']:>5.1f}  {h['n2']:>3}{flag}")
+    hist_tg = ["", "oi_chg 분포 (최근 10일)  gap/med%/same%/n2",
+               "<pre>"]
+    for h in hist_rows[-10:]:
+        hist_tg.append(f"{h['date'][5:]} g{h['gap']} {h['med']:+.1f} "
+                       f"{h['same']:.0f}% n2:{h['n2']}")
+    hist_tg.append("</pre>")
     print(f"    PA 통과: {len(pa_signals)}종목")
     print(f"    GEX 통과: {len(gex_passed)}종목  탈락: {len(gex_rejected)}종목")
 
@@ -546,7 +593,8 @@ def main():
     if not gex_passed:
         msg = (f"📊 PA+GEX 스캔 {SCAN_DATE}\n\n조건 충족 종목 없음\n"
                f"PA통과:{len(pa_signals)}  GEX탈락:{len(gex_rejected)}\n"
-               + "\n".join(funnel_lines))
+               + "\n".join(funnel_lines)
+               + "\n".join(hist_tg))
         print("\n  → 오늘은 조건 충족 종목 없음")
         send_telegram(msg)
         return
