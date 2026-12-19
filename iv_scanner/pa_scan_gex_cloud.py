@@ -352,6 +352,42 @@ def oi_chg_history(snaps, dates):
         })
     return rows
 
+def contract_pair_diag(snaps, dates, n_pairs=6):
+    """진단: 최근 연속 스냅샷 쌍에서 같은 계약끼리 volume/open_interest/iv가 몇 % 같은지.
+    - OI만 같고 volume/iv는 다르면 → OI 필드만 갱신 안 됨
+    - 셋 다 같으면 → 응답 전체가 캐시/복사된 값
+    - 셋 다 다르면 → 정상 갱신"""
+    ds = [d for d in dates if d in snaps]
+    out = []
+    for i in range(max(1, len(ds) - n_pairs), len(ds)):
+        a, b = snaps[ds[i - 1]], snaps[ds[i]]
+        if "contract" in a.columns and "contract" in b.columns:
+            key = ["contract"]
+        else:
+            key = ["symbol", "expiry", "strike", "type"]
+        cols = [c for c in ("volume", "open_interest", "iv")
+                if c in a.columns and c in b.columns]
+        a2 = a[key + cols].drop_duplicates(key)
+        b2 = b[key + cols].drop_duplicates(key)
+        m = a2.merge(b2, on=key, suffixes=("_a", "_b"))
+        rec = {"d0": ds[i - 1], "d1": ds[i],
+               "n_a": int(len(a2)), "n_b": int(len(b2)), "m": int(len(m))}
+        for c in cols:
+            x, y = m[c + "_a"], m[c + "_b"]
+            both = x.notna() & y.notna()
+            if int(both.sum()) == 0:
+                rec[c] = np.nan
+                continue
+            if c == "iv":
+                eq = np.isclose(x[both].astype(float).to_numpy(),
+                                y[both].astype(float).to_numpy(),
+                                rtol=0.0, atol=1e-9)
+            else:
+                eq = (x[both] == y[both]).to_numpy()
+            rec[c] = float(np.mean(eq) * 100)
+        out.append(rec)
+    return out
+
 def main():
     # ── 1. 스캔 날짜 결정
     all_dates = sorted([
@@ -571,6 +607,21 @@ def main():
     for h in hist_rows[-10:]:
         hist_tg.append(f"{h['date'][5:]} g{h['gap']} {h['med']:+.1f} "
                        f"{h['same']:.0f}% n2:{h['n2']}")
+    hist_tg.append("</pre>")
+
+    pair_rows = contract_pair_diag(snaps, dates_upto)
+    print("\n    ── 계약 단위 비교: 연속 스냅샷 쌍 (진단) ──")
+    print("      전날        → 당일          매칭   vol=%   oi=%   iv=%")
+    hist_tg += ["", "계약 단위 일치율 (같은 계약끼리)  vol/oi/iv", "<pre>"]
+    for r in pair_rows:
+        def _p(k):
+            v = r.get(k, np.nan)
+            return f"{v:5.1f}" if not pd.isna(v) else "  N/A"
+        print(f"      {r['d0']} → {r['d1']}  {r['m']:>6}  "
+              f"{_p('volume')}  {_p('open_interest')}  {_p('iv')}")
+        hist_tg.append(f"{r['d0'][5:]}→{r['d1'][5:]} m{r['m']} "
+                       f"v{_p('volume').strip()} o{_p('open_interest').strip()} "
+                       f"i{_p('iv').strip()}")
     hist_tg.append("</pre>")
     print(f"    PA 통과: {len(pa_signals)}종목")
     print(f"    GEX 통과: {len(gex_passed)}종목  탈락: {len(gex_rejected)}종목")
