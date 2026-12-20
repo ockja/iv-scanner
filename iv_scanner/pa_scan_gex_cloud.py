@@ -1,14 +1,15 @@
 """
-probe_cboe.py — CBOE 응답 점검용 (읽기 전용, 아무것도 저장하지 않음)
+probe_cboe.py (v2) — 두 호스트 응답 비교 점검 (읽기 전용, 아무것도 저장하지 않음)
 
-목적: "호스트가 지금도 낡은 값을 주는가?"를 확인한다.
+목적: "낡은 데이터는 새 호스트(cdn-api.cboe.com)만의 문제인가, 옛 호스트(cdn.cboe.com)도 같은가?"
   1) 최신 스냅샷(기본: oi_snapshots 안의 가장 최근 날짜)을 읽어 종목을 세 부류로 나눈다.
        - 낡음의심 : 만기가 스냅샷 날짜보다 앞선 계약에 거래량이 있는 종목
        - 신선(대조군): 위클리가 있고 위 조건에 안 걸린 종목
        - 월물만    : 위클리가 없는 종목
-  2) 부류마다 N개씩 뽑아 지금 새 호스트(cdn-api.cboe.com)에서 다시 받는다.
-  3) 저장본과 같은 계약끼리 volume / OI / iv 가 몇 % 같은지 비교한다.
-  4) 응답 헤더(Age, Last-Modified, 캐시 항목)와 JSON 안의 시각 필드를 출력한다.
+  2) 부류마다 N개씩 뽑아 **두 호스트에서 모두** 지금 다시 받는다.
+  3) 호스트별로 응답의 timestamp, 기초자산 마지막 체결일(last_trade_time),
+     Last-Modified, 저장본과의 OI 일치율을 비교한다.
+  4) 응답 timestamp가 스냅샷 날짜 이상이면 '최신'으로 센다.
 
 사용: 이 파일 내용을 iv_scanner/pa_scan_gex_cloud.py 자리에 붙여넣고
       'PA+GEX Scanner'를 수동 실행. (끝나면 원래 스캐너 코드로 되돌릴 것)
@@ -31,7 +32,6 @@ SCAN_DATE_ENV = os.environ.get("SCAN_DATE", "").strip()
 
 N_PER_GROUP   = 15
 REQUEST_DELAY = 0.6
-OLD_HOST_TEST = 3      # 옛 호스트(cdn.cboe.com)는 이 개수만 시험
 
 URL_NEW = "https://cdn-api.cboe.com/api/global/delayed_quotes/options/{t}.json"
 URL_OLD = "https://cdn.cboe.com/api/global/delayed_quotes/options/{t}.json"
@@ -46,7 +46,10 @@ HEADERS = {
     "Connection": "keep-alive",
 }
 
-OCC_RE = re.compile(r"^([A-Z][A-Z0-9 .]{0,5}?)(\d{6})([CP])(\d{8})$")
+OCC_RE  = re.compile(r"^([A-Z][A-Z0-9 .]{0,5}?)(\d{6})([CP])(\d{8})$")
+ISO_RE  = re.compile(r"^\d{4}-\d{2}-\d{2}")
+SHOW_HDR = ("date", "last-modified", "cache-control", "cf-cache-status",
+            "x-cache", "age", "etag", "server", "via")
 
 
 # ── 네트워크 ─────────────────────────────────────────────────────────────────
@@ -71,7 +74,7 @@ def http_get(url):
                 body = e.read(200).decode("utf-8", errors="replace").replace("\n", " ")
             except Exception:
                 body = ""
-            return e.code, None, {}, f"HTTP {e.code} {body[:120]}"
+            return e.code, None, {}, f"HTTP {e.code} {body[:100]}"
         except Exception as e:
             return None, None, {}, f"{type(e).__name__}: {e}"
     return None, None, {}, "재시도 실패"
@@ -117,13 +120,13 @@ def _iv(v):
 
 def live_contracts(payload, ticker):
     """응답 -> {계약: (volume, OI, iv)} (수집기와 같은 필터: 거래량·OI 모두 0이면 제외)."""
-    out, expiries, ltt = {}, {}, []
+    out = {}
     try:
         opts = payload["data"]["options"]
     except (KeyError, TypeError):
-        return out, expiries, ltt
+        return out
     if not isinstance(opts, list):
-        return out, expiries, ltt
+        return out
     for o in opts:
         if not isinstance(o, dict):
             continue
@@ -133,29 +136,72 @@ def live_contracts(payload, ticker):
         vol, oi = _num(o.get("volume")), _num(o.get("open_interest"))
         if vol == 0 and oi == 0:
             continue
-        name = str(o.get("option", "")).strip()
-        out[name] = (vol, oi, _iv(o.get("iv")))
-        expiries[name] = (p[1], vol)
-        t = o.get("last_trade_time")
-        if t:
-            ltt.append(str(t)[:10])
-    return out, expiries, ltt
+        out[str(o.get("option", "")).strip()] = (vol, oi, _iv(o.get("iv")))
+    return out
+
+
+def iso_day(v):
+    """'2026-11-23 16:42:40' 같은 값에서 날짜만. 형식이 ISO가 아니면 ''."""
+    s = str(v or "")
+    return s[:10] if ISO_RE.match(s) else ""
+
+
+def md(s):
+    return s[5:] if s else "  -  "
 
 
 def pct(x):
     return f"{x * 100:5.1f}" if x is not None and not pd.isna(x) else "  N/A"
 
 
+def fetch_one(url_tmpl, t, snapc):
+    """한 호스트에서 한 종목을 받아 요약 dict로 반환."""
+    st, payload, hdr, err = http_get(url_tmpl.format(t=t))
+    time.sleep(REQUEST_DELAY)
+    info = {"ok": False, "err": err or (None if payload is not None else f"HTTP {st}"),
+            "hdr": hdr, "live": {}}
+    if err or payload is None:
+        return info
+    d = payload.get("data") if isinstance(payload, dict) else None
+    lm = ""
+    if "last-modified" in hdr:
+        try:
+            lm = parsedate_to_datetime(hdr["last-modified"]).strftime("%Y-%m-%d")
+        except Exception:
+            lm = ""
+    live = live_contracts(payload, t)
+    matched = [c for c in live if c in snapc]
+    if matched:
+        eq_v = float(np.mean([live[c][0] == snapc[c][0] for c in matched]))
+        eq_o = float(np.mean([live[c][1] == snapc[c][1] for c in matched]))
+    else:
+        eq_v = eq_o = None
+    info.update(
+        ok=True, live=live, n=len(matched),
+        ts=iso_day(payload.get("timestamp")) if isinstance(payload, dict) else "",
+        lt=iso_day(d.get("last_trade_time")) if isinstance(d, dict) else "",
+        lm=lm, eq_v=eq_v, eq_o=eq_o,
+    )
+    return info
+
+
+def host_equal(a, b):
+    """두 호스트 응답의 OI 일치율 (같은 계약끼리)."""
+    common = [c for c in a if c in b]
+    if not common:
+        return None
+    return float(np.mean([a[c][1] == b[c][1] for c in common]))
+
+
 # ── 메인 ─────────────────────────────────────────────────────────────────────
 
 def main():
     et = now_et()
-    print("=" * 66)
-    print("  probe_cboe.py — CBOE 응답 점검 (저장 없음)")
+    print("=" * 70)
+    print("  probe_cboe.py v2 — 두 호스트 응답 비교 (저장 없음)")
     print(f"  현재 ET: {et.strftime('%Y-%m-%d %a %H:%M')}")
-    print("=" * 66)
+    print("=" * 70)
 
-    # 1. 스냅샷 선택
     dates = sorted(f.name.replace(".csv.gz", "") for f in OI_DIR.glob("*.csv.gz")
                    if ".failed" not in f.name)
     if not dates:
@@ -167,14 +213,13 @@ def main():
         print(f"❌ {path.name} 없음. 사용 가능: {dates[-3:]}")
         sys.exit(1)
     S = pd.Timestamp(snap_date)
-    print(f"\n비교 기준 스냅샷: {snap_date}")
+    print(f"\n비교 기준 스냅샷: {snap_date}   (응답 timestamp가 이 날짜 이상이면 '최신'으로 셈)")
 
     snap = pd.read_csv(path, compression="gzip",
                        usecols=["symbol", "contract", "expiry", "volume", "open_interest", "iv"])
     snap["exp"] = pd.to_datetime(snap["expiry"])
     allsym = set(snap["symbol"].unique())
 
-    # 2. 부류 나누기
     expired = snap[(snap["exp"] < S) & (snap["volume"] > 0)]
     stale = set(expired["symbol"].unique())
     ex = snap[["symbol", "exp"]].drop_duplicates()
@@ -191,139 +236,78 @@ def main():
         "신선(대조군)": sorted(rnd.sample(sorted(fresh), min(N_PER_GROUP, len(fresh)))),
         "월물만": sorted(rnd.sample(sorted(monthly), min(N_PER_GROUP, len(monthly)))),
     }
-
-    by_sym = {s: g for s, g in snap.groupby("symbol") if s in {x for v in groups.values() for x in v}}
+    picked = {x for v in groups.values() for x in v}
     snap_map = {}
-    for s, g in by_sym.items():
+    for s, g in snap[snap["symbol"].isin(picked)].groupby("symbol"):
         snap_map[s] = {c: (_num(v), _num(o), _iv(i))
                        for c, v, o, i in zip(g["contract"], g["volume"], g["open_interest"], g["iv"])}
 
-    # 3. 옛 호스트 시험 (막혀 있는지만 확인)
-    print("\n── 옛 호스트(cdn.cboe.com) 현재 상태 ──")
-    for t in groups["신선(대조군)"][:OLD_HOST_TEST]:
-        st, _, _, err = http_get(URL_OLD.format(t=t))
-        print(f"  {t}: {'성공' if st == 200 and not err else (err or st)}")
-        time.sleep(REQUEST_DELAY)
-
-    # 4. 새 호스트에서 다시 받아 비교
-    print("\n── 새 호스트(cdn-api.cboe.com) 재수집 vs 저장본 ──")
-    print(f"  {'부류':<10}{'종목':<7}{'상태':<6}{'계약(지금/저장/매칭)':<22}"
-          f"{'vol=%':>7}{'oi=%':>7}{'iv=%':>7}  만료계약  최근거래일")
-    rows, shown_hdr, hdr_stats = [], 0, {"age": [], "lastmod": Counter(), "cache": Counter()}
-    ptime, payload_keys = {}, None
+    print("\n── 종목별 비교 (ts=응답 timestamp, lt=기초자산 마지막 체결일, oi=저장본과 OI 일치%) ──")
+    print(f"  {'부류':<9}{'종목':<6}| 새 호스트: ts    lt     oi% | 옛 호스트: ts    lt     oi% | 새=옛 oi%")
+    results, shown = [], {"new": False, "old": False}
 
     for gname, tickers in groups.items():
         for t in tickers:
-            st, payload, hdr, err = http_get(URL_NEW.format(t=t))
-            time.sleep(REQUEST_DELAY)
-            if err or payload is None:
-                print(f"  {gname:<10}{t:<7}{'실패':<6}{err}")
-                rows.append({"group": gname, "ticker": t, "ok": False})
-                continue
-
-            if shown_hdr < 2:
-                shown_hdr += 1
-                print(f"\n  [샘플 응답 헤더 {t}]")
-                for k, v in sorted(hdr.items()):
-                    print(f"    {k}: {str(v)[:100]}")
-                print()
-            if "age" in hdr:
-                try:
-                    hdr_stats["age"].append(int(hdr["age"]))
-                except ValueError:
-                    pass
-            if "last-modified" in hdr:
-                try:
-                    lm = parsedate_to_datetime(hdr["last-modified"]).strftime("%Y-%m-%d")
-                except Exception:
-                    lm = str(hdr["last-modified"])[:16]
-                hdr_stats["lastmod"][lm] += 1
-            for k in ("cf-cache-status", "x-cache", "x-cache-status", "cache-control"):
-                if k in hdr:
-                    hdr_stats["cache"][f"{k}={str(hdr[k])[:40]}"] += 1
-            if isinstance(payload, dict):
-                if payload_keys is None:
-                    d = payload.get("data")
-                    payload_keys = (sorted(payload.keys()),
-                                    sorted(k for k in d.keys() if k != "options") if isinstance(d, dict) else [])
-                for scope, obj in (("top", payload), ("data", payload.get("data"))):
-                    if isinstance(obj, dict):
-                        for k, v in obj.items():
-                            if isinstance(v, (str, int, float)) and any(x in k.lower() for x in ("time", "date", "stamp")):
-                                ptime.setdefault(f"{scope}.{k}", Counter())[str(v)[:10]] += 1
-
-            live, exps, ltt = live_contracts(payload, t)
             snapc = snap_map.get(t, {})
-            matched = [c for c in live if c in snapc]
-            if matched:
-                eq_v = np.mean([live[c][0] == snapc[c][0] for c in matched])
-                eq_o = np.mean([live[c][1] == snapc[c][1] for c in matched])
-                eq_i = np.mean([(live[c][2] == snapc[c][2]) or
-                                (live[c][2] is not None and snapc[c][2] is not None
-                                 and abs(live[c][2] - snapc[c][2]) <= 1e-9) for c in matched])
-            else:
-                eq_v = eq_o = eq_i = None
-            n_exp = sum(1 for c, (e, v) in exps.items() if e < snap_date and v > 0)
-            last = max(ltt) if ltt else "-"
-            print(f"  {gname:<10}{t:<7}{'성공':<6}{len(live):>5}/{len(snapc):>5}/{len(matched):>5}"
-                  f"{'':<7}{pct(eq_v):>7}{pct(eq_o):>7}{pct(eq_i):>7}  {n_exp:>6}   {last}")
-            rows.append({"group": gname, "ticker": t, "ok": True, "n": len(matched),
-                         "eq_v": eq_v, "eq_o": eq_o, "eq_i": eq_i, "n_exp": n_exp})
+            new = fetch_one(URL_NEW, t, snapc)
+            old = fetch_one(URL_OLD, t, snapc)
+            for key, info in (("new", new), ("old", old)):
+                if info["ok"] and not shown[key]:
+                    shown[key] = True
+                    print(f"\n  [샘플 응답 헤더 — {'새' if key == 'new' else '옛'} 호스트, {t}]")
+                    for k in SHOW_HDR:
+                        if k in info["hdr"]:
+                            print(f"    {k}: {str(info['hdr'][k])[:90]}")
+                    print()
 
-    # 5. 요약
-    print("\n" + "=" * 66)
-    print("  부류별 요약 (성공한 종목 기준)")
-    print("=" * 66)
-    summ = {}
+            def cell(info):
+                if not info["ok"]:
+                    return f"실패({str(info['err'])[:28]})".ljust(27)
+                return f"{md(info['ts']):<7}{md(info['lt']):<7}{pct(info['eq_o']):>5}  ".ljust(27)
+
+            hh = host_equal(new["live"], old["live"]) if new["ok"] and old["ok"] else None
+            print(f"  {gname:<9}{t:<6}| {cell(new)}| {cell(old)}| {pct(hh)}")
+            results.append({"group": gname, "ticker": t, "new": new, "old": old, "hh": hh})
+
+    # ── 요약
+    print("\n" + "=" * 70)
+    print(f"  부류별 요약 — '최신' = 응답 timestamp ≥ {snap_date}")
+    print("=" * 70)
+    share = {}
     for gname in groups:
-        g = [r for r in rows if r["group"] == gname and r.get("ok") and r.get("eq_o") is not None]
-        tot = len([r for r in rows if r["group"] == gname])
-        if not g:
-            print(f"  {gname}: 성공 {0}/{tot}")
-            continue
-        med = lambda k: float(np.median([r[k] for r in g]))
-        same = sum(1 for r in g if r["eq_o"] >= 0.99 and r["eq_v"] >= 0.99)
-        summ[gname] = med("eq_o")
-        print(f"  {gname}: 성공 {len(g)}/{tot}  OI 일치 중앙값 {med('eq_o') * 100:.1f}%  "
-              f"volume {med('eq_v') * 100:.1f}%  iv {med('eq_i') * 100:.1f}%  "
-              f"(vol·OI 99%이상 동일 {same}/{len(g)}종목)  만료계약 있는 종목 "
-              f"{sum(1 for r in g if r['n_exp'] > 0)}")
+        rs = [r for r in results if r["group"] == gname]
+        parts = []
+        for key, label in (("new", "새"), ("old", "옛")):
+            ok = [r[key] for r in rs if r[key]["ok"]]
+            known = [x for x in ok if x["ts"]]
+            n_fresh = sum(1 for x in known if x["ts"] >= snap_date)
+            oi_list = [x["eq_o"] for x in ok if x["eq_o"] is not None]
+            med_oi = float(np.median(oi_list)) if oi_list else None
+            share[(gname, key)] = (n_fresh / len(known)) if known else None
+            parts.append(f"{label}호스트 성공 {len(ok)}/{len(rs)}, 최신 {n_fresh}/{len(known)}, "
+                         f"저장본과 OI 일치 중앙값 {pct(med_oi).strip()}%")
+        print(f"  {gname}: " + " | ".join(parts))
 
-    print("\n── 헤더 / 시각 필드 ──")
-    if hdr_stats["age"]:
-        a = hdr_stats["age"]
-        print(f"  Age 헤더: {len(a)}건  최대 {max(a)}초  중앙값 {sorted(a)[len(a) // 2]}초")
-    else:
-        print("  Age 헤더: 없음")
-    print(f"  Last-Modified 날짜 분포: {hdr_stats['lastmod'].most_common(6) or '없음'}")
-    print(f"  캐시 관련 헤더: {hdr_stats['cache'].most_common(6) or '없음'}")
-    if payload_keys:
-        print(f"  응답 JSON 키: top={payload_keys[0]}  data={payload_keys[1]}")
-    for k, c in ptime.items():
-        print(f"  응답 시각 필드 {k}: {c.most_common(4)}")
+    print("\n── 응답 timestamp 날짜 분포 ──")
+    for key, label in (("new", "새 호스트"), ("old", "옛 호스트")):
+        c = Counter(r[key]["ts"] or "(없음)" for r in results if r[key]["ok"])
+        fails = sum(1 for r in results if not r[key]["ok"])
+        print(f"  {label}: {sorted(c.items(), reverse=True)[:8]}  (실패 {fails})")
 
-    # 6. 해석 안내
-    weekend = et.weekday() >= 5
+    # ── 해석
     print("\n── 해석 ──")
-    ctrl, stl = summ.get("신선(대조군)"), summ.get("낡음의심")
-    if weekend:
-        print("  오늘은 주말이라 정상이라면 금요일 마감 값에서 변하지 않습니다.")
-        if ctrl is None or stl is None:
-            print("  → 대조군 또는 낡음의심 부류의 수집이 실패해 판정 불가")
-        else:
-            print(f"  대조군 OI 일치 {ctrl * 100:.0f}%  /  낡음의심 OI 일치 {stl * 100:.0f}%")
-            if ctrl < 0.9:
-                print("  → 대조군도 값이 바뀜: 비교 기준이 불안정 (iv 재계산 등). 수치를 그대로 참고만 하세요.")
-            elif stl >= 0.95:
-                print("  → 낡음의심 종목도 저장본과 같다: 호스트가 지금도 같은 낡은 값을 주고 있음 (호스트/캐시 쪽 문제).")
-            elif stl <= 0.5:
-                print("  → 낡음의심 종목은 지금 값이 저장본과 다르다: 호스트는 지금 새 값을 줌.")
-                print("    저장본은 수집 당시 낡은 응답이었을 가능성이 큼 (그 시점의 문제).")
-            else:
-                print("  → 혼재: 일부만 갱신됨. 종목별 줄을 보고 판단.")
+    ns, os_ = share.get(("낡음의심", "new")), share.get(("낡음의심", "old"))
+    if ns is None or os_ is None:
+        print("  낡음의심 종목 중 한쪽 호스트 응답을 받지 못해 비교 불가 (위 종목별 줄의 실패 사유 확인)")
     else:
-        print("  평일이라 대조군도 값이 바뀌는 것이 정상입니다.")
-        print("  낡음의심 부류가 대조군보다 훨씬 덜 바뀌면 호스트가 낡은 값을 주는 것으로 볼 수 있습니다.")
+        print(f"  낡음의심 종목의 '최신' 비율 — 새 호스트 {ns * 100:.0f}%  /  옛 호스트 {os_ * 100:.0f}%")
+        if os_ >= 0.8 and ns <= 0.2:
+            print("  → 옛 호스트는 최신 값을 주고, 새 호스트는 낡은 값을 줌.")
+            print("    수집기의 호스트 순서를 옛 호스트 우선으로 되돌릴 근거가 됨 (접속이 계속 되는지는 별도 확인 필요).")
+        elif os_ <= 0.2 and ns <= 0.2:
+            print("  → 두 호스트 모두 낡은 값. 데이터 제공 쪽 문제로 보이며 호스트 변경으로는 해결되지 않음.")
+        else:
+            print("  → 호스트마다 일부만 최신. 종목별 줄에서 어느 종목이 어느 호스트에서 최신인지 확인 필요.")
     print("\n(저장 없음: oi_snapshots 는 읽기만 했습니다)")
 
 
